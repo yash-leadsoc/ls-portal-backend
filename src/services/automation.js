@@ -639,29 +639,103 @@ function domainTable(d, { showBU }) {
   return `<div style="${FONT}font-size:15px;font-weight:bold;color:#1b2b5e;margin:22px 0 8px">${esc(d.icon)} ${esc(d.name)} <span style="font-size:12px;font-weight:normal;color:#64748b">· ${d.rows.length} engineer${d.rows.length === 1 ? '' : 's'} · average ${d.avg}%</span></div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:1px solid #e5e9f2;border-collapse:collapse">${head}${body}</table>`;
 }
 
-function reportMail(view, { greeting, scopeText, weekKeyStr, hasPrev, showBU = true }) {
+// function reportMail(view, { greeting, scopeText, weekKeyStr, hasPrev, showBU = true }) {
+//   const body = [
+//     heading(`Weekly training progress · week of ${prettyDate(weekKeyStr)}`),
+//     `${greeting}<br><br>Here is the training progress of ${scopeText}, by domain.`,
+//     kpiTiles(view.kpis, hasPrev),
+//     view.domains.length
+//       ? view.domains.map((d) => domainTable(d, { showBU })).join('')
+//       : '<div style="padding:16px;background:#f4f6fb;border-radius:8px">No engineers are enrolled in any domain yet.</div>',
+//     muted(
+//       `<b>Completion</b> is the average of materials reviewed, checklists, write-ups and exercises in the domain. <b>This week</b> is the change since the last weekly report${
+//         hasPrev ? '' : ' (shown from next week)'
+//       }. <b>Days in domain</b> counts from when the domain was assigned.`
+//     ),
+//     button(site('/training-overview'), 'Open Training Overview'),
+//   ].join('');
+//   return emailLayout({
+//     bodyHtml: body,
+//     footerHtml: FOOTER,
+//     width: 820,
+//     preheader: `${view.kpis.engineers} engineers · average completion ${view.kpis.avg}% · ${view.kpis.stalled} with no activity in 7+ days`,
+//   });
+// }
+
+// function reportMail(view, {
+//   greeting,
+//   scopeText,
+//   weekKeyStr,
+//   hasPrev,
+//   showBU = true,
+//   allocationHtml = '',
+// }) {
+//   const body = [
+//     heading(`Weekly report · week of ${prettyDate(weekKeyStr)}`),
+//     `${greeting}<br><br>Here is the weekly BU/domain allocation and training progress report for ${scopeText}.`,
+
+//     // BU and domain allocation
+//     allocationHtml,
+
+//     // Engineer training progress
+//     heading('Engineers Training Progress'),
+//     kpiTiles(view.kpis, hasPrev),
+
+//     view.domains.length
+//       ? view.domains.map((d) => domainTable(d, { showBU })).join('')
+//       : '<div style="padding:16px;background:#f4f6fb;border-radius:8px">No engineers are enrolled in any domain yet.</div>',
+
+//     muted(
+//       `<b>Completion</b> is the average of materials reviewed, checklists, write-ups and exercises in the domain. <b>This week</b> is the change since the last weekly report${
+//         hasPrev ? '' : ' (shown from next week)'
+//       }. <b>Days in domain</b> counts from when the domain was assigned.`
+//     ),
+
+//     button(site('/training-overview'), 'Open Training Overview'),
+//   ].join('');
+
+//   return emailLayout({
+//     bodyHtml: body,
+//     footerHtml: FOOTER,
+//     width: 820,
+//     preheader: `${view.kpis.engineers} engineers · average completion ${view.kpis.avg}% · ${view.kpis.stalled} with no activity in 7+ days`,
+//   });
+// }
+
+
+function reportMail(view, {
+  greeting,
+  scopeText,
+  weekKeyStr,
+  hasPrev,
+  allocationHtml = '',
+}) {
   const body = [
-    heading(`Weekly training progress · week of ${prettyDate(weekKeyStr)}`),
-    `${greeting}<br><br>Here is the training progress of ${scopeText}, by domain.`,
+    heading(`Weekly BU & Training Report · week of ${prettyDate(weekKeyStr)}`),
+
+    `${greeting}<br><br>Here is the BU-wise domain allocation and engineer training progress report for ${scopeText}.`,
+
     kpiTiles(view.kpis, hasPrev),
-    view.domains.length
-      ? view.domains.map((d) => domainTable(d, { showBU })).join('')
-      : '<div style="padding:16px;background:#f4f6fb;border-radius:8px">No engineers are enrolled in any domain yet.</div>',
+
+    allocationHtml,
+
     muted(
-      `<b>Completion</b> is the average of materials reviewed, checklists, write-ups and exercises in the domain. <b>This week</b> is the change since the last weekly report${
-        hasPrev ? '' : ' (shown from next week)'
-      }. <b>Days in domain</b> counts from when the domain was assigned.`
+      `<b>Completion</b> is the overall domain completion percentage.
+      <b>This week</b> shows the change since the previous weekly report.
+      <b>Days in domain</b> counts from domain assignment.
+      <b>Ageing</b> shows bench ageing.`
     ),
+
     button(site('/training-overview'), 'Open Training Overview'),
   ].join('');
+
   return emailLayout({
     bodyHtml: body,
     footerHtml: FOOTER,
     width: 820,
-    preheader: `${view.kpis.engineers} engineers · average completion ${view.kpis.avg}% · ${view.kpis.stalled} with no activity in 7+ days`,
+    preheader: `${view.kpis.engineers} engineers · average completion ${view.kpis.avg}%`,
   });
 }
-
 function engineerMail(e, { weekKeyStr, hasPrev }) {
   const rows = e.rows
     .map(
@@ -724,6 +798,335 @@ async function buRecipients() {
     .filter((r) => r.unitIds.size);
 }
 
+async function buildBuAllocationReport(unitIds, data, includeDeployed = false) {
+  const Domain = require('../models/Domain');
+  const Category = require('../models/Category');
+
+  const ids = [...new Set(unitIds.map(String))];
+
+  const employeeFilter = {
+    role: 'employee',
+    active: true,
+    businessUnit: { $in: ids },
+  };
+
+  if (!includeDeployed) {
+    employeeFilter.jobStatus = { $ne: 'deployed' };
+  }
+
+  const [units, domains, categories, employees] = await Promise.all([
+    User.find({
+      _id: { $in: ids },
+      role: 'bu',
+      headOnly: { $ne: true },
+    })
+      .select('name category')
+      .populate('category', 'name parent')
+      .lean(),
+
+    Domain.find({
+      businessUnit: { $in: ids },
+      active: true,
+    })
+      .select('name icon businessUnit category')
+      .sort({ name: 1 })
+      .lean(),
+
+    Category.find({}).select('name parent').lean(),
+
+    User.find(employeeFilter)
+      .select('name employeeCode businessUnit assignedDomains')
+      .sort({ name: 1 })
+      .lean(),
+  ]);
+
+  const categoryMap = new Map(
+    categories.map((c) => [String(c._id), c])
+  );
+
+  const engineerMap = new Map(
+    data.engineers.map((e) => [String(e.id), e])
+  );
+
+  const sections = units.map((unit) => {
+    const unitId = String(unit._id);
+    const category = unit.category;
+    const parentCategory = category?.parent
+      ? categoryMap.get(String(category.parent))
+      : null;
+
+    const unitDomains = domains.filter(
+      (d) => String(d.businessUnit) === unitId
+    );
+
+    const unitEmployees = employees.filter(
+      (e) => String(e.businessUnit) === unitId
+    );
+
+    const domainHtml = unitDomains.map((domain) => {
+      const assigned = unitEmployees.filter((e) =>
+        (e.assignedDomains || []).some(
+          (id) => String(id) === String(domain._id)
+        )
+      );
+
+      const rows = assigned.map((employee) => {
+        const engineer = engineerMap.get(String(employee._id));
+
+        const progress = engineer?.rows.find(
+          (r) => String(r.domainId) === String(domain._id)
+        );
+
+        return `
+          <tr>
+            <td style="${TD}">
+              <b>${esc(employee.name)}</b>
+              <div style="font-size:11px;color:#64748b">
+                ${esc(employee.employeeCode || '')}
+              </div>
+              ${engineer ? idleNote(engineer) : ''}
+            </td>
+
+            <td style="${TD}">
+              ${progress ? pctCell(progress.pct) : '—'}
+            </td>
+
+            <td style="${TD}">
+              ${progress ? deltaCell(progress.delta) : '—'}
+            </td>
+
+            <td style="${TD}">
+              ${progress?.days != null ? progress.days : '—'}
+            </td>
+
+            <td style="${TD}">
+              ${engineer?.benchDays != null
+                ? `${engineer.benchDays}d`
+                : '—'}
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      const tableRows = rows || `
+        <tr>
+          <td colspan="5" style="${TD};color:#b45309">
+            No engineer assigned to this domain.
+          </td>
+        </tr>
+      `;
+
+      return `
+        <div style="${FONT};font-size:15px;font-weight:bold;color:#1b2b5e;margin:20px 0 8px">
+          ${esc(domain.icon || '📘')} ${esc(domain.name)}
+        </div>
+
+        <table role="presentation" width="100%" cellpadding="0"
+          cellspacing="0" border="0"
+          style="border:1px solid #e5e9f2;border-collapse:collapse">
+
+          <tr>
+            <th style="${TH}">Engineer</th>
+            <th style="${TH}">Completion</th>
+            <th style="${TH}">This week</th>
+            <th style="${TH}">Days in domain</th>
+            <th style="${TH}">Ageing</th>
+          </tr>
+
+          ${tableRows}
+        </table>
+      `;
+    }).join('');
+
+    const unassigned = unitEmployees.filter(
+      (e) => !(e.assignedDomains || []).length
+    );
+
+    const unassignedHtml = unassigned.length
+      ? `
+        <ul style="${FONT};font-size:13px;color:#16213f;padding-left:20px">
+          ${unassigned.map((e) => `
+            <li>
+              ${esc(e.name)}
+              ${e.employeeCode ? ` (${esc(e.employeeCode)})` : ''}
+            </li>
+          `).join('')}
+        </ul>
+      `
+      : `<div style="${FONT};font-size:13px;color:#64748b">None</div>`;
+
+    const categoryTitle = category?.name || 'Uncategorized';
+
+    return `
+      <div style="margin:24px 0;padding:16px;border:1px solid #e5e9f2;border-radius:10px">
+
+        <div style="${FONT};font-size:20px;font-weight:bold;color:#1b2b5e">
+          ${esc(categoryTitle)}
+        </div>
+
+        ${parentCategory ? `
+          <div style="${FONT};font-size:12px;color:#64748b;margin-top:3px">
+            Sub-category of ${esc(parentCategory.name)}
+          </div>
+        ` : `
+          <div style="${FONT};font-size:12px;color:#64748b;margin-top:3px">
+            Main category
+          </div>
+        `}
+
+        <div style="${FONT};font-size:13px;color:#475569;margin:8px 0 14px">
+          <b>Head:</b> ${esc(unit.name)}
+        </div>
+
+        ${domainHtml || `
+          <div style="${FONT};font-size:13px;color:#64748b">
+            No domains assigned to this BU.
+          </div>
+        `}
+
+        <div style="${FONT};font-size:15px;font-weight:bold;color:#1b2b5e;margin-top:20px">
+          No Domain Assigned
+        </div>
+
+        ${unassignedHtml}
+
+      </div>
+    `;
+  });
+
+  return sections.join('');
+}
+
+async function buildDomainAllocationHtml(unitIds, includeDeployed = false) {
+  const Domain = require('../models/Domain');
+
+  const ids = [...new Set(
+    (unitIds || []).map((id) => String(id)).filter(Boolean)
+  )];
+
+  if (!ids.length) {
+    return '<div style="padding:12px;background:#f4f6fb;border-radius:8px">No BU allocation data available.</div>';
+  }
+
+  const employeeFilter = {
+    role: 'employee',
+    active: true,
+    businessUnit: { $in: ids },
+  };
+
+  if (!includeDeployed) {
+    employeeFilter.jobStatus = { $ne: 'deployed' };
+  }
+
+  const [units, domains, employees] = await Promise.all([
+    User.find({
+      _id: { $in: ids },
+      role: 'bu',
+      headOnly: { $ne: true },
+    }).select('name').sort({ name: 1 }).lean(),
+
+    Domain.find({
+      businessUnit: { $in: ids },
+      active: true,
+    }).select('name icon businessUnit').sort({ name: 1 }).lean(),
+
+    User.find(employeeFilter)
+      .select('name employeeCode businessUnit assignedDomains')
+      .sort({ name: 1 })
+      .lean(),
+  ]);
+
+  const html = units.map((unit) => {
+    const unitId = String(unit._id);
+
+    const unitDomains = domains.filter(
+      (d) => String(d.businessUnit) === unitId
+    );
+
+    const unitEmployees = employees.filter(
+      (e) => String(e.businessUnit) === unitId
+    );
+
+    const domainRows = unitDomains.length
+      ? unitDomains.map((domain) => {
+          const assigned = unitEmployees.filter((employee) =>
+            (employee.assignedDomains || []).some(
+              (id) => String(id) === String(domain._id)
+            )
+          );
+
+          const engineerList = assigned.length
+            ? `<ul style="${FONT}font-size:13px;color:#16213f;margin:6px 0;padding-left:20px">
+                ${assigned.map((e) =>
+                  `<li style="margin:3px 0">
+                    ${esc(e.name)}
+                    ${e.employeeCode ? ` (${esc(e.employeeCode)})` : ''}
+                  </li>`
+                ).join('')}
+              </ul>`
+            : `<div style="${FONT}font-size:13px;color:#b45309;margin:6px 0">
+                No engineer assigned to this domain.
+              </div>`;
+
+          return `
+            <tr>
+              <td style="${TD}">
+                ${esc(domain.icon || '📘')} <b>${esc(domain.name)}</b>
+              </td>
+              <td style="${TD}">${engineerList}</td>
+            </tr>
+          `;
+        }).join('')
+      : `<tr><td colspan="2" style="${TD}">No active domains found for this BU.</td></tr>`;
+
+    const unassigned = unitEmployees.filter(
+      (e) => !(e.assignedDomains || []).length
+    );
+
+    const unassignedHtml = unassigned.length
+      ? `<ul style="${FONT}font-size:13px;color:#16213f;margin:6px 0;padding-left:20px">
+          ${unassigned.map((e) =>
+            `<li style="margin:3px 0">
+              ${esc(e.name)}
+              ${e.employeeCode ? ` (${esc(e.employeeCode)})` : ''}
+            </li>`
+          ).join('')}
+        </ul>`
+      : `<div style="${FONT}font-size:13px;color:#64748b;margin:6px 0">None</div>`;
+
+    return `
+      <div style="margin:18px 0 22px">
+        <div style="${FONT}font-size:16px;font-weight:bold;color:#1b2b5e;margin-bottom:3px">
+          ${esc(unit.name)}
+        </div>
+
+        <div style="${FONT}font-size:12px;color:#64748b;margin-bottom:9px">
+          Head: ${esc(unit.name)}
+        </div>
+
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+          border="0" style="border:1px solid #e5e9f2;border-collapse:collapse">
+
+          <tr>
+            <th style="${TH}">Domain</th>
+            <th style="${TH}">Assigned Engineers</th>
+          </tr>
+
+          ${domainRows}
+        </table>
+
+        <div style="${FONT}font-size:13px;font-weight:bold;color:#1b2b5e;margin-top:12px">
+          Engineers without a domain assigned
+        </div>
+
+        ${unassignedHtml}
+      </div>
+    `;
+  }).join('');
+
+  return `${heading('BU & Domain Allocation')}${html}`;
+}
+
 /* ------------------------------------------------------- weekly run */
 
 async function saveSnapshot(data) {
@@ -733,48 +1136,276 @@ async function saveSnapshot(data) {
   if (keep.length) await ProgressSnapshot.deleteMany({ _id: { $in: keep.map((k) => k._id) } });
 }
 
+// async function runWeekly({ settings, trigger = 'schedule' } = {}) {
+//   const s = settings || (await getSettings());
+//   const data = await buildWeeklyData(s);
+//   const counts = { management: 0, bu: 0, engineers: 0 };
+//   const opts = { weekKeyStr: data.weekKey, hasPrev: data.hasPrev };
+//   const subjectSuffix = `week of ${prettyDate(data.weekKey)}`;
+
+//   if (s.weekly.management) {
+//     const to = await managementRecipients(s);
+//     if (to.length) {
+//       enqueue({
+//         kind: 'weekly_management',
+//         to,
+//         subject: `Weekly training progress · ${subjectSuffix}`,
+//         html: reportMail(data, { ...opts, greeting: 'Dear Leadership team,', scopeText: 'all enrolled engineers' }),
+//       });
+//       counts.management = to.length;
+//     }
+//   }
+
+//   if (s.weekly.bu) {
+//     const list = await buRecipients();
+//     list.forEach(({ person, unitIds, unitNames }) => {
+//       const mine = summarize(data.engineers.filter((e) => unitIds.has(e.buId)));
+//       if (!mine.engineers.length) return;
+//       enqueue({
+//         kind: 'weekly_bu',
+//         userId: person._id,
+//         to: person.email,
+//         toName: person.name,
+//         subject: `Weekly training progress · ${unitNames.join(', ') || person.name} · ${subjectSuffix}`.slice(0, 200),
+//         html: reportMail(mine, {
+//           ...opts,
+//           greeting: `Dear ${esc(person.name)},`,
+//           scopeText: `engineers in <b>${esc(unitNames.join(', ') || 'your unit')}</b>`,
+//           showBU: unitIds.size > 1,
+//         }),
+//       });
+//       counts.bu += 1;
+//     });
+//   }
+
+//   if (s.weekly.engineers) {
+//     data.engineers
+//       .filter((e) => e.canMail)
+//       .forEach((e) => {
+//         enqueue({
+//           kind: 'weekly_engineer',
+//           userId: e.id,
+//           to: e.email,
+//           toName: e.name,
+//           subject: `Your weekly training progress · ${subjectSuffix}`,
+//           html: engineerMail(e, opts),
+//         });
+//         counts.engineers += 1;
+//       });
+//   }
+
+//   await saveSnapshot(data);
+//   await Setting.findOneAndUpdate(
+//     { key: WEEKLY_RUN_KEY },
+//     { $set: { value: data.weekKey } },
+//     { upsert: true }
+//   );
+//   await logSystem('info', 'mail', `Weekly progress report queued (${trigger})`, counts);
+//   return { weekKey: data.weekKey, ...counts };
+// }
+
+// async function runWeekly({ settings, trigger = 'schedule' } = {}) {
+//   const s = settings || (await getSettings());
+//   const data = await buildWeeklyData(s);
+
+//   const counts = {
+//     management: 0,
+//     bu: 0,
+//     engineers: 0,
+//   };
+
+//   const opts = {
+//     weekKeyStr: data.weekKey,
+//     hasPrev: data.hasPrev,
+//   };
+
+//   const subjectSuffix = `week of ${prettyDate(data.weekKey)}`;
+
+//   // MANAGEMENT: All BUs + all engineer progress
+//   if (s.weekly.management) {
+//     const to = await managementRecipients(s);
+
+//     if (to.length) {
+//       const allUnits = await User.find({
+//         role: 'bu',
+//         headOnly: { $ne: true },
+//       }).select('_id').lean();
+
+//       const allocationHtml = await buildDomainAllocationHtml(
+//         allUnits.map((unit) => unit._id),
+//         s.weekly.includeDeployed
+//       );
+
+//       enqueue({
+//         kind: 'weekly_management',
+//         to,
+//         subject: `Weekly BU allocation & training progress · ${subjectSuffix}`,
+//         html: reportMail(data, {
+//           ...opts,
+//           greeting: 'Dear Leadership team,',
+//           scopeText: 'all enrolled engineers',
+//           allocationHtml,
+//         }),
+//       });
+
+//       counts.management = to.length;
+//     }
+//   }
+
+//   // BU HEADS: Only their accessible BUs + engineer progress
+//   if (s.weekly.bu) {
+//     const list = await buRecipients();
+
+//     for (const { person, unitIds, unitNames } of list) {
+//       const mine = summarize(
+//         data.engineers.filter((e) => unitIds.has(e.buId))
+//       );
+
+//       const allocationHtml = await buildDomainAllocationHtml(
+//         [...unitIds],
+//         s.weekly.includeDeployed
+//       );
+
+//       enqueue({
+//         kind: 'weekly_bu',
+//         userId: person._id,
+//         to: person.email,
+//         toName: person.name,
+//         subject: `Weekly training progress · ${unitNames.join(', ') || person.name} · ${subjectSuffix}`.slice(0, 200),
+
+//         html: reportMail(mine, {
+//           ...opts,
+//           greeting: `Dear ${esc(person.name)},`,
+//           scopeText: `engineers in <b>${esc(unitNames.join(', ') || 'your unit')}</b>`,
+//           showBU: unitIds.size > 1,
+//           allocationHtml,
+//         }),
+//       });
+
+//       counts.bu += 1;
+//     }
+//   }
+
+//   // ENGINEERS: Existing individual emails remain unchanged
+//   if (s.weekly.engineers) {
+//     data.engineers
+//       .filter((e) => e.canMail)
+//       .forEach((e) => {
+//         enqueue({
+//           kind: 'weekly_engineer',
+//           userId: e.id,
+//           to: e.email,
+//           toName: e.name,
+//           subject: `Your weekly training progress · ${subjectSuffix}`,
+//           html: engineerMail(e, opts),
+//         });
+
+//         counts.engineers += 1;
+//       });
+//   }
+
+//   await saveSnapshot(data);
+
+//   await Setting.findOneAndUpdate(
+//     { key: WEEKLY_RUN_KEY },
+//     { $set: { value: data.weekKey } },
+//     { upsert: true }
+//   );
+
+//   await logSystem(
+//     'info',
+//     'mail',
+//     `Weekly progress report queued (${trigger})`,
+//     counts
+//   );
+
+//   return { weekKey: data.weekKey, ...counts };
+// }
+
 async function runWeekly({ settings, trigger = 'schedule' } = {}) {
   const s = settings || (await getSettings());
   const data = await buildWeeklyData(s);
-  const counts = { management: 0, bu: 0, engineers: 0 };
-  const opts = { weekKeyStr: data.weekKey, hasPrev: data.hasPrev };
+
+  const counts = {
+    management: 0,
+    bu: 0,
+    engineers: 0,
+  };
+
+  const opts = {
+    weekKeyStr: data.weekKey,
+    hasPrev: data.hasPrev,
+  };
+
   const subjectSuffix = `week of ${prettyDate(data.weekKey)}`;
 
+  // MANAGEMENT REPORT
   if (s.weekly.management) {
     const to = await managementRecipients(s);
+
     if (to.length) {
+      const allUnits = await User.find({
+        role: 'bu',
+        headOnly: { $ne: true },
+      }).select('_id').lean();
+
+      const allocationHtml = await buildBuAllocationReport(
+        allUnits.map((u) => u._id),
+        data,
+        s.weekly.includeDeployed
+      );
+
       enqueue({
         kind: 'weekly_management',
         to,
-        subject: `Weekly training progress · ${subjectSuffix}`,
-        html: reportMail(data, { ...opts, greeting: 'Dear Leadership team,', scopeText: 'all enrolled engineers' }),
+        subject: `Weekly BU & Training Report · ${subjectSuffix}`,
+        html: reportMail(data, {
+          ...opts,
+          greeting: 'Dear Leadership team,',
+          scopeText: 'all business units and engineers',
+          allocationHtml,
+        }),
       });
+
       counts.management = to.length;
     }
   }
 
+  // BU HEAD REPORT
   if (s.weekly.bu) {
     const list = await buRecipients();
-    list.forEach(({ person, unitIds, unitNames }) => {
-      const mine = summarize(data.engineers.filter((e) => unitIds.has(e.buId)));
-      if (!mine.engineers.length) return;
+
+    for (const { person, unitIds, unitNames } of list) {
+      const mine = summarize(
+        data.engineers.filter((e) => unitIds.has(e.buId))
+      );
+
+      const allocationHtml = await buildBuAllocationReport(
+        [...unitIds],
+        data,
+        s.weekly.includeDeployed
+      );
+
       enqueue({
         kind: 'weekly_bu',
         userId: person._id,
         to: person.email,
         toName: person.name,
-        subject: `Weekly training progress · ${unitNames.join(', ') || person.name} · ${subjectSuffix}`.slice(0, 200),
+        subject: `Weekly BU & Training Report · ${unitNames.join(', ') || person.name} · ${subjectSuffix}`.slice(0, 200),
+
         html: reportMail(mine, {
           ...opts,
           greeting: `Dear ${esc(person.name)},`,
-          scopeText: `engineers in <b>${esc(unitNames.join(', ') || 'your unit')}</b>`,
-          showBU: unitIds.size > 1,
+          scopeText: `your assigned business units`,
+          allocationHtml,
         }),
       });
+
       counts.bu += 1;
-    });
+    }
   }
 
+  // INDIVIDUAL ENGINEER EMAILS - UNCHANGED
   if (s.weekly.engineers) {
     data.engineers
       .filter((e) => e.canMail)
@@ -787,50 +1418,230 @@ async function runWeekly({ settings, trigger = 'schedule' } = {}) {
           subject: `Your weekly training progress · ${subjectSuffix}`,
           html: engineerMail(e, opts),
         });
+
         counts.engineers += 1;
       });
   }
 
   await saveSnapshot(data);
+
   await Setting.findOneAndUpdate(
     { key: WEEKLY_RUN_KEY },
     { $set: { value: data.weekKey } },
     { upsert: true }
   );
-  await logSystem('info', 'mail', `Weekly progress report queued (${trigger})`, counts);
+
+  await logSystem(
+    'info',
+    'mail',
+    `Weekly progress report queued (${trigger})`,
+    counts
+  );
+
   return { weekKey: data.weekKey, ...counts };
 }
+
+// async function weeklyPreview(kind) {
+//   const s = await getSettings();
+//   const data = await buildWeeklyData(s);
+//   const opts = { weekKeyStr: data.weekKey, hasPrev: data.hasPrev };
+//   if (kind === 'engineer') {
+//     const e = data.engineers[0];
+//     if (!e) return { subject: '', html: '', empty: 'No engineers are enrolled in a domain yet.' };
+//     return { subject: 'Your weekly training progress', html: engineerMail(e, opts), sampleOf: e.name };
+//   }
+//   if (kind === 'bu') {
+//     const list = await buRecipients();
+//     for (const r of list) {
+//       const mine = summarize(data.engineers.filter((e) => r.unitIds.has(e.buId)));
+//       if (!mine.engineers.length) continue;
+//       return {
+//         subject: `Weekly training progress · ${r.unitNames.join(', ')}`,
+//         html: reportMail(mine, {
+//           ...opts,
+//           greeting: `Dear ${esc(r.person.name)},`,
+//           scopeText: `engineers in <b>${esc(r.unitNames.join(', ') || 'your unit')}</b>`,
+//           showBU: r.unitIds.size > 1,
+//         }),
+//         sampleOf: r.person.name,
+//       };
+//     }
+//     return { subject: '', html: '', empty: 'No BU head has enrolled engineers yet.' };
+//   }
+//   return {
+//     subject: 'Weekly training progress',
+//     html: reportMail(data, { ...opts, greeting: 'Dear Leadership team,', scopeText: 'all enrolled engineers' }),
+//   };
+// }
+
+// async function weeklyPreview(kind) {
+//   const s = await getSettings();
+//   const data = await buildWeeklyData(s);
+
+//   const opts = {
+//     weekKeyStr: data.weekKey,
+//     hasPrev: data.hasPrev,
+//   };
+
+//   if (kind === 'engineer') {
+//     const e = data.engineers[0];
+
+//     if (!e) {
+//       return {
+//         subject: '',
+//         html: '',
+//         empty: 'No engineers are enrolled in a domain yet.',
+//       };
+//     }
+
+//     return {
+//       subject: 'Your weekly training progress',
+//       html: engineerMail(e, opts),
+//       sampleOf: e.name,
+//     };
+//   }
+
+//   if (kind === 'bu') {
+//     const list = await buRecipients();
+
+//     for (const r of list) {
+//       const mine = summarize(
+//         data.engineers.filter((e) => r.unitIds.has(e.buId))
+//       );
+
+//       const allocationHtml = await buildDomainAllocationHtml(
+//         [...r.unitIds],
+//         s.weekly.includeDeployed
+//       );
+
+//       return {
+//         subject: `Weekly training progress · ${r.unitNames.join(', ')}`,
+
+//         html: reportMail(mine, {
+//           ...opts,
+//           greeting: `Dear ${esc(r.person.name)},`,
+//           scopeText: `engineers in <b>${esc(r.unitNames.join(', ') || 'your unit')}</b>`,
+//           showBU: r.unitIds.size > 1,
+//           allocationHtml,
+//         }),
+
+//         sampleOf: r.person.name,
+//       };
+//     }
+
+//     return {
+//       subject: '',
+//       html: '',
+//       empty: 'No BU heads found.',
+//     };
+//   }
+
+//   // MANAGEMENT PREVIEW
+//   const allUnits = await User.find({
+//     role: 'bu',
+//     headOnly: { $ne: true },
+//   }).select('_id').lean();
+
+//   const allocationHtml = await buildDomainAllocationHtml(
+//     allUnits.map((unit) => unit._id),
+//     s.weekly.includeDeployed
+//   );
+
+//   return {
+//     subject: 'Weekly BU allocation & training progress',
+
+//     html: reportMail(data, {
+//       ...opts,
+//       greeting: 'Dear Leadership team,',
+//       scopeText: 'all enrolled engineers',
+//       allocationHtml,
+//     }),
+//   };
+// }
 
 async function weeklyPreview(kind) {
   const s = await getSettings();
   const data = await buildWeeklyData(s);
-  const opts = { weekKeyStr: data.weekKey, hasPrev: data.hasPrev };
+
+  const opts = {
+    weekKeyStr: data.weekKey,
+    hasPrev: data.hasPrev,
+  };
+
   if (kind === 'engineer') {
     const e = data.engineers[0];
-    if (!e) return { subject: '', html: '', empty: 'No engineers are enrolled in a domain yet.' };
-    return { subject: 'Your weekly training progress', html: engineerMail(e, opts), sampleOf: e.name };
+
+    if (!e) {
+      return {
+        subject: '',
+        html: '',
+        empty: 'No engineers are enrolled in a domain yet.',
+      };
+    }
+
+    return {
+      subject: 'Your weekly training progress',
+      html: engineerMail(e, opts),
+      sampleOf: e.name,
+    };
   }
+
   if (kind === 'bu') {
     const list = await buRecipients();
+
     for (const r of list) {
-      const mine = summarize(data.engineers.filter((e) => r.unitIds.has(e.buId)));
-      if (!mine.engineers.length) continue;
+      const mine = summarize(
+        data.engineers.filter((e) => r.unitIds.has(e.buId))
+      );
+
+      const allocationHtml = await buildBuAllocationReport(
+        [...r.unitIds],
+        data,
+        s.weekly.includeDeployed
+      );
+
       return {
-        subject: `Weekly training progress · ${r.unitNames.join(', ')}`,
+        subject: `Weekly BU & Training Report · ${r.unitNames.join(', ')}`,
+
         html: reportMail(mine, {
           ...opts,
           greeting: `Dear ${esc(r.person.name)},`,
-          scopeText: `engineers in <b>${esc(r.unitNames.join(', ') || 'your unit')}</b>`,
-          showBU: r.unitIds.size > 1,
+          scopeText: 'your assigned business units',
+          allocationHtml,
         }),
+
         sampleOf: r.person.name,
       };
     }
-    return { subject: '', html: '', empty: 'No BU head has enrolled engineers yet.' };
+
+    return {
+      subject: '',
+      html: '',
+      empty: 'No BU heads found.',
+    };
   }
+
+  // MANAGEMENT PREVIEW
+  const allUnits = await User.find({
+    role: 'bu',
+    headOnly: { $ne: true },
+  }).select('_id').lean();
+
+  const allocationHtml = await buildBuAllocationReport(
+    allUnits.map((u) => u._id),
+    data,
+    s.weekly.includeDeployed
+  );
+
   return {
-    subject: 'Weekly training progress',
-    html: reportMail(data, { ...opts, greeting: 'Dear Leadership team,', scopeText: 'all enrolled engineers' }),
+    subject: 'Weekly BU & Training Report',
+
+    html: reportMail(data, {
+      ...opts,
+      greeting: 'Dear Leadership team,',
+      scopeText: 'all business units and engineers',
+      allocationHtml,
+    }),
   };
 }
 
